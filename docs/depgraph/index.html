@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lean 증명 의존성 그래프</title>
+<style>
+:root {
+  --bg: #fafaf8; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc;
+  --accent: #b4532a; --accent-soft: #f6e7df; --code: #f2f1ec; --edge: #b9b8b0; --edge-proof: #dcdbd4;
+  --new: #c2410c; --lib: #2563eb; --root: #111111; --hl: #f59e0b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9c9b94; --line: #33322f;
+    --accent: #f0855a; --accent-soft: #3a2a22; --code: #2a2927; --edge: #5b5a55; --edge-proof: #3a3936;
+    --new: #fb923c; --lib: #60a5fa; --root: #ffffff; --hl: #fbbf24;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9c9b94; --line: #33322f;
+  --accent: #f0855a; --accent-soft: #3a2a22; --code: #2a2927; --edge: #5b5a55; --edge-proof: #3a3936;
+  --new: #fb923c; --lib: #60a5fa; --root: #ffffff; --hl: #fbbf24;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  display: grid; grid-template-rows: auto auto 1fr; height: 100vh; overflow: hidden;
+}
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px;
+  border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 15px; margin: 0; font-weight: 650; }
+header .stats { color: var(--muted); font-size: 12px; }
+nav.tabs { display: flex; gap: 4px; }
+nav.tabs button, .btn { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+nav.tabs button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:hover { border-color: var(--accent); }
+.search { position: relative; flex: 1 1 240px; max-width: 420px; margin-left: auto; }
+.search input { width: 100%; font: inherit; padding: 5px 10px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+.results { position: absolute; z-index: 10; top: 100%; left: 0; right: 0; max-height: 60vh; overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; margin-top: 4px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.15); display: none; }
+.results div { padding: 5px 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
+.results div:hover, .results div.sel { background: var(--accent-soft); }
+.results small { color: var(--muted); display: block; font-size: 11px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 6px 16px;
+  border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); min-height: 38px; }
+.controls label { display: inline-flex; gap: 5px; align-items: center; }
+.controls select, .controls input[type=number] { font: inherit; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 5px; padding: 2px 4px; }
+.controls input[type=number] { width: 52px; }
+main { display: grid; grid-template-columns: 1fr minmax(300px, 34%); min-height: 0; }
+#stage { min-height: 0; min-width: 0; position: relative; }
+#cy { position: absolute; inset: 0; }
+#busy { position: absolute; inset: 0; display: none; place-items: center; color: var(--muted); z-index: 5; }
+aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 14px 16px 40px; }
+aside h2 { font-size: 15px; margin: 4px 0 6px; word-break: break-all; font-family: ui-monospace, Menlo, monospace; }
+aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 4px; }
+.badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--accent-soft);
+  color: var(--accent); margin-right: 4px; }
+pre, code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+pre { background: var(--code); padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; margin: 0; }
+p code, li code, .doc code { background: var(--code); padding: 0 3px; border-radius: 3px; }
+.doc { white-space: pre-wrap; }
+ul.refs { list-style: none; padding: 0; margin: 0; max-height: 260px; overflow: auto; }
+ul.refs li { padding: 2px 0; font-family: ui-monospace, Menlo, monospace; font-size: 12px; word-break: break-all; }
+a, .link { color: var(--accent); cursor: pointer; text-decoration: none; }
+a:hover, .link:hover { text-decoration: underline; }
+.muted { color: var(--muted); }
+.legend { display: inline-flex; gap: 10px; align-items: center; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 3px; vertical-align: -1px; }
+.sq { border-radius: 2px; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+@media (max-width: 800px) {
+  body { height: auto; overflow: auto; grid-template-rows: auto auto auto; }
+  main { grid-template-columns: 1fr; }
+  #stage { height: 70vh; }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+  .search { max-width: none; margin-left: 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Lean 증명 의존성 그래프</h1>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-view="folder">폴더</button>
+    <button role="tab" data-view="module">모듈</button>
+    <button role="tab" data-view="decl">선언</button>
+  </nav>
+  <span class="stats" id="stats"></span>
+  <div class="search">
+    <input id="q" type="search" placeholder="선언·모듈 검색 (예: star_inequality, Seesaw)" autocomplete="off">
+    <div class="results" id="results"></div>
+  </div>
+</header>
+<div class="controls" id="controls"></div>
+<main>
+  <div id="stage"><div id="cy"></div><div id="busy">배치 계산 중…</div></div>
+  <aside id="panel"></aside>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dagre/0.8.5/dagre.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/layout-base@2.0.1/layout-base.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cose-base@2.2.0/cose-base.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-fcose@2.2.0/cytoscape-fcose.js"></script>
+<script src="data.js"></script>
+<script>
+"use strict";
+const G = window.DEPGRAPH, M = G.modules, D = G.decls, META = G.meta;
+cytoscape.use(cytoscapeDagre);
+cytoscape.use(cytoscapeFcose);
+
+// ---------------------------------------------------------------- indices
+const folderOf = n => { const p = n.split("."); return p.length > 2 ? p[0] + "." + p[1] : p[0]; };
+const FOLDERS = [...new Set(M.map(m => folderOf(m.n)))].sort();
+const declsOfModule = M.map(() => []);
+D.forEach((d, i) => declsOfModule[d.m].push(i));
+const byName = new Map(D.map((d, i) => [d.n, i]));
+const modByName = new Map(M.map((m, i) => [m.n, i]));
+let REV = null;                                   // reverse edges, built on demand
+const rev = i => {
+  if (!REV) { REV = D.map(() => []); D.forEach((d, a) => { for (const b of d.ds) REV[b].push(a); for (const b of d.dp) REV[b].push(a); }); }
+  return REV[i];
+};
+const modImportedBy = M.map(() => []);
+M.forEach((m, a) => m.i.forEach(b => modImportedBy[b].push(a)));
+const short = n => { const p = n.split("."); return p.length > 1 && /^instance@/.test(p[p.length - 1]) ? "instance" : p.slice(-2).join("."); };
+const isProp = d => d.k === "theorem" || d.k === "lemma";
+
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const isDark = () => document.documentElement.dataset.theme === "dark" ||
+  (document.documentElement.dataset.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+const NEW_F = FOLDERS.filter(f => !f.startsWith("Lib")), LIB_F = FOLDERS.filter(f => f.startsWith("Lib"));
+const folderColor = f => {                       // New: warm hues, Lib: cool hues (comma syntax for cytoscape)
+  const lib = f.startsWith("Lib"), list = lib ? LIB_F : NEW_F, k = list.indexOf(f);
+  const h = lib ? 160 + (k * 130 / Math.max(1, list.length - 1)) : (340 + k * 80 / Math.max(1, list.length - 1)) % 360;
+  const l = (isDark() ? 64 : 44) + (k % 2 ? 8 : 0);
+  return `hsl(${Math.round(h)}, ${lib ? 55 : 72}%, ${l}%)`;
+};
+
+// ---------------------------------------------------------------- state & helpers
+const state = { view: "decl", root: META.roots[0], depth: 6, hideDefs: false, dir: "down",
+                modFilter: "reach", modFolder: "", reduce: true, extra: new Set() };
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const md = s => esc(s).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+const srcUrl = (mod, line) => `${META.repo}/blob/${META.commit}/src/${M[mod].n.replace(/\./g, "/")}.lean${line ? "#L" + line : ""}`;
+$("#stats").textContent = `${META.stats.modules.toLocaleString()} 모듈 · ${META.stats.declarations.toLocaleString()} 선언 · `
+  + `최종 정리에서 도달 ${META.stats.reachable.toLocaleString()}`;
+
+let cy = null;
+function draw(elements, layout) {
+  $("#busy").style.display = "grid";
+  setTimeout(() => {
+    if (cy) cy.destroy();
+    cy = cytoscape({
+      container: $("#cy"), elements, wheelSensitivity: 0.25, minZoom: 0.03, maxZoom: 4,
+      style: [
+        { selector: "node", style: {
+          "background-color": "data(color)", label: "data(label)", "font-size": 10, color: css("--ink"),
+          "text-valign": "bottom", "text-margin-y": 3, width: "data(size)", height: "data(size)",
+          "text-outline-color": css("--bg"), "text-outline-width": 2, "min-zoomed-font-size": 7 } },
+        { selector: "node[shape]", style: { shape: "data(shape)" } },
+        { selector: ":parent", style: { "background-opacity": 0.06, "border-color": "data(color)", "border-width": 1,
+          label: "data(label)", "text-valign": "top", "font-size": 13, "font-weight": 600, color: "data(color)" } },
+        { selector: "node.root", style: { "border-width": 3, "border-color": css("--root") } },
+        { selector: "node.faded", style: { opacity: 0.18 } },
+        { selector: "node:selected", style: { "border-width": 3, "border-color": css("--hl"), "z-index": 99 } },
+        { selector: "edge", style: { width: "data(w)", "line-color": css("--edge"), "curve-style": "bezier",
+          "target-arrow-shape": "triangle", "target-arrow-color": css("--edge"), "arrow-scale": 0.6, opacity: 0.8 } },
+        { selector: "edge.proof", style: { "line-color": css("--edge-proof"), "target-arrow-color": css("--edge-proof"), "line-style": "dashed" } },
+        { selector: "edge.faded", style: { opacity: 0.06 } },
+        { selector: "edge.hl", style: { "line-color": css("--hl"), "target-arrow-color": css("--hl"), opacity: 1, "z-index": 98 } },
+      ],
+      layout,
+    });
+    cy.on("tap", "node", e => { const n = e.target; if (n.isParent()) return; focus(n); showNode(n.data()); });
+    cy.on("tap", e => { if (e.target === cy) unfocus(); });
+    cy.on("dbltap", "node", e => { const d = e.target.data(); if (d.kind === "decl") expand(d.idx); });
+    $("#busy").style.display = "none";
+  }, 20);
+}
+function focus(n) {
+  cy.elements().addClass("faded").removeClass("hl");
+  const nb = n.closedNeighborhood();
+  nb.removeClass("faded"); nb.edges().addClass("hl"); n.ancestors().removeClass("faded");
+}
+function unfocus() { if (cy) cy.elements().removeClass("faded hl"); }
+
+// ---------------------------------------------------------------- folder view
+function folderView() {
+  const count = {}, lines = {}, reach = {};
+  M.forEach(m => { const f = folderOf(m.n); count[f] = (count[f] || 0) + 1; lines[f] = (lines[f] || 0) + m.l; reach[f] = (reach[f] || 0) + (m.r ? 1 : 0); });
+  const w = {};
+  M.forEach(m => m.i.forEach(j => { const a = folderOf(m.n), b = folderOf(M[j].n); if (a !== b) w[a + "|" + b] = (w[a + "|" + b] || 0) + 1; }));
+  const els = FOLDERS.map(f => ({ data: { id: f, label: f, kind: "folder", color: folderColor(f),
+    size: 14 + 4 * Math.sqrt(count[f]), shape: f.startsWith("New") ? "round-rectangle" : "ellipse",
+    count: count[f], lines: lines[f], reach: reach[f] } }));
+  for (const k in w) { const [a, b] = k.split("|"); els.push({ data: { id: k, source: a, target: b, w: 0.5 + Math.log2(1 + w[k]) * 0.6, n: w[k] } }); }
+  $("#controls").innerHTML = `<span>화살표 A → B: A의 파일이 B의 파일을 import. 굵기 = import 수.</span>
+    <span class="legend"><span><i class="dot sq" style="background:${folderColor("New.Reduction")}"></i>New (논증)</span>
+    <span><i class="dot" style="background:${folderColor("Lib.Weil")}"></i>Lib (배경 이론)</span></span>`;
+  draw(els, { name: "fcose", animate: false, nodeRepulsion: 9000, idealEdgeLength: 140, randomize: true, seed: 1 });
+  panelIntro(true);
+}
+
+// ---------------------------------------------------------------- module view
+function moduleView(selectIdx) {
+  const keep = M.map((m, i) => (state.modFilter === "all" || m.r) && (!state.modFolder || folderOf(m.n) === state.modFolder));
+  const els = [];
+  M.forEach((m, i) => {
+    if (!keep[i]) return;
+    const f = folderOf(m.n);
+    els.push({ data: { id: "m" + i, idx: i, kind: "module", label: m.n.split(".").pop(),
+      color: folderColor(f), size: 7 + Math.sqrt(m.l) / 3,
+      shape: f.startsWith("New") ? "round-rectangle" : "ellipse" } });
+    for (const j of (state.reduce ? m.ir : m.i)) if (keep[j]) els.push({ data: { id: `m${i}-${j}`, source: "m" + i, target: "m" + j, w: 0.7 } });
+  });
+  const folders = FOLDERS.map(f => `<option ${f === state.modFolder ? "selected" : ""}>${f}</option>`).join("");
+  $("#controls").innerHTML = `
+    <label>보기 <select id="mf"><option value="reach">최종 정리에 쓰이는 모듈</option><option value="all" ${state.modFilter === "all" ? "selected" : ""}>전체</option></select></label>
+    <label>폴더 <select id="mfold"><option value="">전체</option>${folders}</select></label>
+    <label><input type="checkbox" id="mred" ${state.reduce ? "checked" : ""}> 추이적 축약 (다른 경로로 이미 이어진 import 숨김)</label>
+    <span>노드 ${els.filter(e => e.data.kind === "module").length}</span>`;
+  $("#mf").onchange = e => { state.modFilter = e.target.value; moduleView(); };
+  $("#mfold").onchange = e => { state.modFolder = e.target.value; moduleView(); };
+  $("#mred").onchange = e => { state.reduce = e.target.checked; moduleView(); };
+  draw(els, { name: "fcose", animate: false, quality: "default", nodeRepulsion: 6000, idealEdgeLength: 60,
+              gravity: 0.3, randomize: true, numIter: 2500 });
+  if (selectIdx != null) setTimeout(() => { const n = cy && cy.$id("m" + selectIdx); if (n && n.length) { cy.center(n); n.select(); focus(n); } showModule(selectIdx); }, 60);
+  else panelIntro(true);
+}
+
+// ---------------------------------------------------------------- declaration view
+const MAX_NODES = 700;
+function declSet() {
+  const deps = i => state.dir === "down" ? D[i].ds.concat(D[i].dp) : rev(i);
+  const depth = new Map([[state.root, 0]]), q = [state.root];
+  let truncated = false;
+  while (q.length) {
+    const i = q.shift(), k = depth.get(i);
+    if (k >= state.depth && !state.extra.has(i)) continue;
+    for (const j of deps(i)) {
+      if (depth.has(j)) continue;
+      if (state.hideDefs && !isProp(D[j]) && D[j].k !== "alias") continue;
+      if (depth.size >= MAX_NODES) { truncated = true; break; }
+      depth.set(j, k + 1); q.push(j);
+    }
+  }
+  return { depth, truncated };
+}
+function declView(keepPanel) {
+  const { depth, truncated } = declSet();
+  const els = [];
+  for (const [i] of depth) {
+    const d = D[i], f = folderOf(M[d.m].n);
+    els.push({ data: { id: "d" + i, idx: i, kind: "decl", label: d.n.split(".").pop(), color: folderColor(f),
+      size: isProp(d) ? 12 : 9, shape: isProp(d) ? "ellipse" : "round-rectangle" },
+      classes: i === state.root ? "root" : "" });
+  }
+  for (const [i] of depth) {
+    const d = D[i];
+    if (state.dir === "down") {
+      for (const j of d.ds) if (depth.has(j)) els.push({ data: { id: `e${i}-${j}`, source: "d" + i, target: "d" + j, w: 1 } });
+      for (const j of d.dp) if (depth.has(j)) els.push({ data: { id: `e${i}-${j}`, source: "d" + i, target: "d" + j, w: 0.8 }, classes: "proof" });
+    } else {
+      for (const j of rev(i)) if (depth.has(j)) els.push({ data: { id: `e${j}-${i}`, source: "d" + j, target: "d" + i, w: 0.8 } });
+    }
+  }
+  $("#controls").innerHTML = `
+    <span>루트 <b class="link" id="rootlink">${esc(short(D[state.root].n))}</b></span>
+    <label>깊이 <input type="number" id="depth" min="1" max="40" value="${state.depth}"></label>
+    <label>방향 <select id="dir"><option value="down">이것이 쓰는 것 ↓</option><option value="up" ${state.dir === "up" ? "selected" : ""}>이것을 쓰는 것 ↑</option></select></label>
+    <label><input type="checkbox" id="hide" ${state.hideDefs ? "checked" : ""}> 정리만 (정의 숨김)</label>
+    <button class="btn" id="reset">펼친 것 접기</button>
+    <span>노드 ${depth.size}${truncated ? ` (상한 ${MAX_NODES}에서 잘림)` : ""} · 더블클릭: 한 단계 펼치기 · 실선: 진술에서 사용, 점선: 증명에서만 사용</span>`;
+  $("#depth").onchange = e => { state.depth = Math.max(1, Math.min(40, +e.target.value || 1)); state.extra.clear(); declView(true); };
+  $("#dir").onchange = e => { state.dir = e.target.value; state.extra.clear(); declView(true); };
+  $("#hide").onchange = e => { state.hideDefs = e.target.checked; declView(true); };
+  $("#reset").onclick = () => { state.extra.clear(); declView(true); };
+  $("#rootlink").onclick = () => showDecl(state.root);
+  draw(els, { name: "dagre", rankDir: "TB", nodeSep: 6, rankSep: 70, edgeSep: 2, ranker: "network-simplex", animate: false });
+  if (!keepPanel) showDecl(state.root);
+  setHash();
+}
+function expand(i) { state.extra.add(i); declView(true); setTimeout(() => { const n = cy.$id("d" + i); if (n.length) { n.select(); focus(n); } }, 60); }
+function setRoot(i) {
+  state.root = i; state.extra.clear();
+  // the deepest depth (at most 6) that keeps the picture readable
+  for (state.depth = 6; state.depth > 1 && declSet().depth.size > 160; state.depth--);
+  switchView("decl");
+}
+
+// ---------------------------------------------------------------- panel
+function folderLegend() {
+  return `<h3>폴더 색</h3><ul class="refs">${FOLDERS.map(f => `<li><i class="dot ${f.startsWith("New") ? "sq" : ""}" style="background:${folderColor(f)}"></i>${esc(f)}</li>`).join("")}</ul>`;
+}
+function panelIntro(legend) {
+  const r = META.roots.map(i => `<li><span class="link" data-d="${i}">${esc(D[i].n)}</span></li>`).join("");
+  $("#panel").innerHTML = `<h3>사용법</h3>
+    <p>노드를 클릭하면 진술과 설명이 여기에 나옵니다. 휠로 확대, 끌어서 이동.</p>
+    <p><b>폴더</b>: 27개 폴더 사이의 import. <b>모듈</b>: 파일 단위 import 그래프.
+    <b>선언</b>: 최종 정리에서 시작해 정해진 깊이까지 따라간 선언 그래프.</p>
+    <h3>최종 정리</h3><ul class="refs">${r}</ul>
+    <h3>주의</h3><p class="muted">선언 간 간선은 소스 텍스트에서 이름을 찾아 만든 근사입니다. 타입클래스 인스턴스,
+    <code>simp</code>이 이름 없이 쓰는 보조정리, 강제 변환은 보이지 않고, 점 표기(<code>D.foo</code>)는 이름 끝부분으로 추정합니다.</p>
+    ${legend ? folderLegend() : ""}`;
+  bindLinks();
+}
+function refList(ids, cap = 200) {
+  const sorted = [...ids].sort((a, b) => D[b].r - D[a].r || D[a].n.localeCompare(D[b].n));
+  return `<ul class="refs">${sorted.slice(0, cap).map(j => `<li><span class="link" data-d="${j}">${esc(D[j].n)}</span>${D[j].r ? "" : ' <span class="muted">(최종 정리까지 경로 없음)</span>'}</li>`).join("")}
+    ${sorted.length > cap ? `<li class="muted">… 외 ${sorted.length - cap}개</li>` : ""}</ul>`;
+}
+function showDecl(i) {
+  const d = D[i], m = M[d.m];
+  const users = rev(i);
+  $("#panel").innerHTML = `
+    <div><span class="badge">${esc(d.k)}</span>${d.p ? '<span class="badge">private</span>' : ""}
+      ${d.r ? `<span class="badge">최종 정리에서 깊이 ${d.dep}</span>` : '<span class="badge">최종 정리까지 경로 없음</span>'}</div>
+    <h2>${esc(d.n)}</h2>
+    <div class="muted"><span class="link" data-m="${d.m}">${esc(m.n)}</span> ·
+      <a href="${srcUrl(d.m, d.ln)}" target="_blank" rel="noopener">소스 ${d.ln}행 ↗</a></div>
+    <div class="actions">
+      <button class="btn" id="asroot">여기를 루트로</button>
+      ${state.view === "decl" ? '<button class="btn" id="exp">한 단계 펼치기</button>' : ""}
+    </div>
+    ${d.d ? `<h3>설명 (docstring)</h3><div class="doc">${md(d.d)}</div>` : ""}
+    <h3>진술</h3><pre>${esc(d.s)}</pre>
+    <h3>이것이 쓰는 선언 (${d.ds.length + d.dp.length})</h3>${refList(d.ds.concat(d.dp))}
+    <h3>이것을 쓰는 선언 (${users.length})</h3>${refList(users)}`;
+  $("#asroot").onclick = () => setRoot(i);
+  if ($("#exp")) $("#exp").onclick = () => expand(i);
+  bindLinks();
+}
+function showModule(i) {
+  const m = M[i], ds = declsOfModule[i];
+  const props = ds.filter(j => isProp(D[j])).length;
+  $("#panel").innerHTML = `
+    <div><span class="badge">module</span>${m.r ? '<span class="badge">최종 정리에 쓰임</span>' : '<span class="badge">최종 정리까지 경로 없음</span>'}</div>
+    <h2>${esc(m.n)}</h2>
+    <div class="muted">${esc(m.t)}</div>
+    <div class="muted">${m.l.toLocaleString()}행 · 선언 ${ds.length} (정리 ${props}) ·
+      <a href="${srcUrl(i)}" target="_blank" rel="noopener">소스 ↗</a></div>
+    ${m.x.length ? `<h3>외부 import</h3><div>${m.x.map(esc).join(", ")}</div>` : ""}
+    <h3>import (${m.i.length})</h3><ul class="refs">${m.i.map(j => `<li><span class="link" data-m="${j}">${esc(M[j].n)}</span></li>`).join("")}</ul>
+    <h3>이 모듈을 import하는 모듈 (${modImportedBy[i].length})</h3><ul class="refs">${modImportedBy[i].map(j => `<li><span class="link" data-m="${j}">${esc(M[j].n)}</span></li>`).join("")}</ul>
+    <h3>선언</h3>${refList(ds, 400)}`;
+  bindLinks();
+}
+function showFolder(f) {
+  const ms = M.map((m, i) => i).filter(i => folderOf(M[i].n) === f);
+  $("#panel").innerHTML = `<div><span class="badge">folder</span></div><h2>${esc(f)}</h2>
+    <div class="actions"><button class="btn" id="openmods">이 폴더의 모듈 그래프</button></div>
+    <h3>모듈 (${ms.length})</h3><ul class="refs">${ms.map(j => `<li><span class="link" data-m="${j}">${esc(M[j].n.slice(f.length + 1) || M[j].n)}</span> <span class="muted">${esc(M[j].t)}</span></li>`).join("")}</ul>`;
+  $("#openmods").onclick = () => { state.modFolder = f; state.modFilter = "all"; switchView("module"); };
+  bindLinks();
+}
+function showNode(data) {
+  if (data.kind === "decl") showDecl(data.idx);
+  else if (data.kind === "module") showModule(data.idx);
+  else if (data.kind === "folder") showFolder(data.id);
+}
+function bindLinks() {
+  $("#panel").querySelectorAll("[data-d]").forEach(el => el.onclick = () => {
+    const j = +el.dataset.d;
+    if (state.view === "decl" && cy && cy.$id("d" + j).length) { const n = cy.$id("d" + j); cy.$(":selected").unselect(); n.select(); focus(n); cy.animate({ center: { eles: n } }, { duration: 200 }); }
+    showDecl(j);
+  });
+  $("#panel").querySelectorAll("[data-m]").forEach(el => el.onclick = () => {
+    const j = +el.dataset.m;
+    if (state.view === "module" && cy && cy.$id("m" + j).length) { const n = cy.$id("m" + j); cy.$(":selected").unselect(); n.select(); focus(n); cy.animate({ center: { eles: n } }, { duration: 200 }); showModule(j); }
+    else if (state.view === "module") { state.modFilter = "all"; state.modFolder = ""; moduleView(j); }
+    else showModule(j);
+  });
+}
+
+// ---------------------------------------------------------------- search
+const q = $("#q"), res = $("#results");
+let hits = [], sel = -1;
+q.addEventListener("input", () => {
+  const s = q.value.trim().toLowerCase();
+  if (s.length < 2) { res.style.display = "none"; return; }
+  const scored = [];
+  for (let i = 0; i < D.length && scored.length < 4000; i++) {
+    const n = D[i].n.toLowerCase(), k = n.indexOf(s);
+    if (k < 0) continue;
+    const last = n.slice(n.lastIndexOf(".") + 1);
+    scored.push([(last === s ? 0 : last.startsWith(s) ? 1 : 2) * 10 - D[i].r * 5 + n.length / 1000, "d", i]);
+  }
+  M.forEach((m, i) => { const n = m.n.toLowerCase(); if (n.includes(s) || m.t.toLowerCase().includes(s)) scored.push([n.endsWith(s) ? 0 : 15, "m", i]); });
+  scored.sort((a, b) => a[0] - b[0]);
+  hits = scored.slice(0, 40); sel = -1;
+  res.innerHTML = hits.map(([, t, i]) => t === "d"
+    ? `<div data-t="d" data-i="${i}">${esc(D[i].n)}<small>${esc(D[i].k)} · ${esc(M[D[i].m].n)}${D[i].r ? "" : " · 최종 정리까지 경로 없음"}</small></div>`
+    : `<div data-t="m" data-i="${i}">${esc(M[i].n)}<small>모듈 · ${esc(M[i].t)}</small></div>`).join("") || '<div class="muted">결과 없음</div>';
+  res.style.display = "block";
+});
+q.addEventListener("keydown", e => {
+  const items = res.querySelectorAll("[data-t]");
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(0, Math.min(items.length - 1, sel + (e.key === "ArrowDown" ? 1 : -1))); items.forEach((x, k) => x.classList.toggle("sel", k === sel)); }
+  else if (e.key === "Enter" && items.length) pick(items[Math.max(0, sel)]);
+  else if (e.key === "Escape") res.style.display = "none";
+});
+res.addEventListener("click", e => { const el = e.target.closest("[data-t]"); if (el) pick(el); });
+document.addEventListener("click", e => { if (!e.target.closest(".search")) res.style.display = "none"; });
+function pick(el) {
+  res.style.display = "none"; q.blur();
+  const i = +el.dataset.i;
+  if (el.dataset.t === "d") setRoot(i);
+  else { state.modFilter = "all"; state.modFolder = ""; state.view = "module"; markTabs(); moduleView(i); }
+}
+
+// ---------------------------------------------------------------- views & hash
+function markTabs() { document.querySelectorAll("nav.tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === state.view)); }
+function switchView(v) {
+  state.view = v; markTabs();
+  if (v === "folder") folderView(); else if (v === "module") moduleView(); else declView();
+  setHash();
+}
+function setHash() {
+  const h = state.view === "decl" ? `decl=${encodeURIComponent(D[state.root].n)}&depth=${state.depth}` : `view=${state.view}`;
+  history.replaceState(null, "", "#" + h);
+}
+document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => switchView(b.dataset.view));
+(function init() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("decl") && byName.has(h.get("decl"))) state.root = byName.get(h.get("decl"));
+  if (h.get("depth")) state.depth = Math.max(1, Math.min(40, +h.get("depth") || 6));
+  switchView(h.get("view") || "decl");
+})();
+</script>
+</body>
+</html>
