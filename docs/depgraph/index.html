@@ -9,18 +9,21 @@
   --bg: #fafaf8; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc;
   --accent: #b4532a; --accent-soft: #f6e7df; --code: #f2f1ec; --edge: #b9b8b0; --edge-proof: #dcdbd4;
   --new: #c2410c; --lib: #2563eb; --root: #111111; --hl: #f59e0b;
+  --kw: #8a2be2; --tac: #0b7a75; --doc: #7a5a1e; --str: #b4532a; --num: #1d6fb8; --spine: #b4532a;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9c9b94; --line: #33322f;
     --accent: #f0855a; --accent-soft: #3a2a22; --code: #2a2927; --edge: #5b5a55; --edge-proof: #3a3936;
     --new: #fb923c; --lib: #60a5fa; --root: #ffffff; --hl: #fbbf24;
+    --kw: #c792ea; --tac: #5fd3c7; --doc: #d7b37a; --str: #f0a17a; --num: #7fb6f0; --spine: #f0855a;
   }
 }
 :root[data-theme="dark"] {
   --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9c9b94; --line: #33322f;
   --accent: #f0855a; --accent-soft: #3a2a22; --code: #2a2927; --edge: #5b5a55; --edge-proof: #3a3936;
   --new: #fb923c; --lib: #60a5fa; --root: #ffffff; --hl: #fbbf24;
+  --kw: #c792ea; --tac: #5fd3c7; --doc: #d7b37a; --str: #f0a17a; --num: #7fb6f0; --spine: #f0855a;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -75,6 +78,18 @@ a:hover, .link:hover { text-decoration: underline; }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 3px; vertical-align: -1px; }
 .sq { border-radius: 2px; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+main.wide { grid-template-columns: 1fr minmax(320px, 58%); }
+pre.lean { white-space: pre; overflow-x: auto; padding: 8px 0; counter-reset: ln var(--ln0, 0); max-height: 70vh; overflow-y: auto; }
+pre.lean .l { display: block; padding-right: 10px; }
+pre.lean .l::before { counter-increment: ln; content: counter(ln); display: inline-block; width: 4.2em; padding-right: 10px;
+  margin-right: 8px; text-align: right; color: var(--muted); border-right: 1px solid var(--line); user-select: none; }
+.tk-kw { color: var(--kw); font-weight: 600; }
+.tk-tac { color: var(--tac); }
+.tk-cm { color: var(--muted); font-style: italic; }
+.tk-doc { color: var(--doc); }
+.tk-str { color: var(--str); }
+.tk-num { color: var(--num); }
+.tk-sorry { color: #fff; background: #c0262d; border-radius: 3px; padding: 0 2px; }
 @media (max-width: 800px) {
   body { height: auto; overflow: auto; grid-template-rows: auto auto auto; }
   main { grid-template-columns: 1fr; }
@@ -88,6 +103,7 @@ a:hover, .link:hover { text-decoration: underline; }
 <header>
   <h1>Lean 증명 의존성 그래프</h1>
   <nav class="tabs" role="tablist">
+    <button role="tab" data-view="tree">척추</button>
     <button role="tab" data-view="folder">폴더</button>
     <button role="tab" data-view="module">모듈</button>
     <button role="tab" data-view="decl">선언</button>
@@ -146,7 +162,7 @@ const folderColor = f => {                       // New: warm hues, Lib: cool hu
 };
 
 // ---------------------------------------------------------------- state & helpers
-const state = { view: "decl", root: META.roots[0], depth: 6, hideDefs: false, dir: "down",
+const state = { view: "tree", treeOpen: new Set(), treeLimit: new Map(), root: META.roots[0], depth: 6, hideDefs: false, dir: "down",
                 modFilter: "reach", modFolder: "", reduce: true, extra: new Set() };
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -177,13 +193,25 @@ function draw(elements, layout) {
           "target-arrow-shape": "triangle", "target-arrow-color": css("--edge"), "arrow-scale": 0.6, opacity: 0.8 } },
         { selector: "edge.proof", style: { "line-color": css("--edge-proof"), "target-arrow-color": css("--edge-proof"), "line-style": "dashed" } },
         { selector: "edge.faded", style: { opacity: 0.06 } },
+        { selector: "edge.spine", style: { width: 7, "line-color": css("--spine"), "target-arrow-shape": "none", opacity: 1 } },
+        { selector: "edge.major", style: { width: 3.5, "line-color": css("--spine"), "target-arrow-shape": "none", opacity: 0.7 } },
+        { selector: "edge.branch", style: { "target-arrow-shape": "none", "curve-style": "taxi", "taxi-direction": "horizontal", "taxi-turn": 24 } },
+        { selector: "edge.major", style: { "curve-style": "taxi", "taxi-direction": "horizontal", "taxi-turn": 24 } },
+        { selector: 'node[side="R"]', style: { "text-halign": "right", "text-valign": "center", "text-margin-x": 4, "text-margin-y": 0 } },
+        { selector: 'node[side="L"]', style: { "text-halign": "left", "text-valign": "center", "text-margin-x": -4, "text-margin-y": 0 } },
+        { selector: 'node[side="S"]', style: { "text-halign": "right", "text-valign": "center", "text-margin-x": 6, "text-margin-y": 0 } },
+        { selector: "node.spine", style: { "border-width": 3, "border-color": css("--spine"), "font-size": 17, "font-weight": 700, "min-zoomed-font-size": 0 } },
+        { selector: "node.major", style: { "border-width": 2, "border-color": css("--spine"), "font-size": 14, "font-weight": 600, "min-zoomed-font-size": 0 } },
+        { selector: "node.more", style: { shape: "round-rectangle", "background-color": css("--line"), "font-size": 9, color: css("--muted") } },
         { selector: "edge.hl", style: { "line-color": css("--hl"), "target-arrow-color": css("--hl"), opacity: 1, "z-index": 98 } },
       ],
       layout,
     });
-    cy.on("tap", "node", e => { const n = e.target; if (n.isParent()) return; focus(n); showNode(n.data()); });
+    cy.on("tap", "node", e => { const n = e.target; if (n.isParent()) return;
+      if (n.data("kind") === "more") { const p = n.data("of"); state.treeLimit.set(p, (state.treeLimit.get(p) || TREE_K) + 20); treeView(true); return; }
+      focus(n); showNode(n.data()); });
     cy.on("tap", e => { if (e.target === cy) unfocus(); });
-    cy.on("dbltap", "node", e => { const d = e.target.data(); if (d.kind === "decl") expand(d.idx); });
+    cy.on("dbltap", "node", e => { const d = e.target.data(); if (state.view === "tree") toggleBranch(d.idx); else if (d.kind === "decl") expand(d.idx); });
     $("#busy").style.display = "none";
   }, 20);
 }
@@ -236,6 +264,149 @@ function moduleView(selectIdx) {
               gravity: 0.3, randomize: true, numIter: 2500 });
   if (selectIdx != null) setTimeout(() => { const n = cy && cy.$id("m" + selectIdx); if (n && n.length) { cy.center(n); n.select(); focus(n); } showModule(selectIdx); }, 60);
   else panelIntro(true);
+}
+
+// ---------------------------------------------------------------- spine (tree) view
+// Every declaration reachable from the spine hangs from one parent: the spine itself is fixed by
+// hand (the main line of the proof), the rest comes from a breadth-first search (see extract.py).
+const TREE_K = 8;
+const TCH = D.map(() => []);
+D.forEach((d, i) => { if (d.tp != null && d.tp >= 0) TCH[d.tp].push(i); });
+TCH.forEach(c => c.sort((a, b) => D[b].ts - D[a].ts));
+const SPINE = new Set(META.spine), MAJOR = new Set(META.major);
+META.spine.concat(META.major).forEach(i => state.treeOpen.add(i));
+function toggleBranch(i) {
+  if (!TCH[i].length) return;
+  if (state.treeOpen.has(i)) state.treeOpen.delete(i); else state.treeOpen.add(i);
+  treeView(true, i);
+}
+function treeView(keepPanel, focusIdx) {
+  // Fishbone layout: the spine runs straight down; each spine node's other branches grow
+  // sideways, alternately right and left, as left-to-right trees whose leaves stack downward.
+  const DX = 190, DY = 26, root = META.spine[0];
+  const els = [], pos = {};
+  let count = 0;
+  const shown = i => {                                  // children drawn under an open node
+    if (!state.treeOpen.has(i)) return [];
+    const lim = state.treeLimit.get(i) || TREE_K;
+    const keep = TCH[i].filter(c => MAJOR.has(c) && !SPINE.has(c));
+    const rest = TCH[i].filter(c => !SPINE.has(c) && !MAJOR.has(c));
+    return { kids: keep.concat(rest.slice(0, lim)), more: rest.length - Math.min(rest.length, lim) };
+  };
+  const node = (i, x, y, side) => {
+    const d = D[i], f = folderOf(M[d.m].n), open = state.treeOpen.has(i);
+    const cls = SPINE.has(i) ? "spine" : MAJOR.has(i) ? "major" : "";
+    let name = d.n.split(".").pop();
+    if (name.length > 30) name = name.slice(0, 29) + "…";
+    const label = name + (!open && TCH[i].length ? `  ▸${d.ts - 1}` : "");
+    els.push({ data: { id: "t" + i, idx: i, kind: "decl", label, side, color: folderColor(f),
+      size: Math.min(40, 8 + 3 * Math.log2(d.ts)), shape: isProp(d) ? "ellipse" : "round-rectangle" },
+      position: { x, y }, classes: cls });
+    count++;
+  };
+  const edge = (a, b, cls) => els.push({ data: { id: `te${a}-${b}`, source: "t" + a, target: "t" + b, w: 1.2 }, classes: cls });
+  // lay out a branch rooted at i, growing in direction dir (+1 right, -1 left); returns rows used
+  const branch = (i, depth, row0, dir) => {
+    const s = shown(i);
+    const kids = s.kids || [];
+    let row = row0, ys = [];
+    for (const c of kids) { const h = branch(c, depth + 1, row, dir); ys.push(pos[c]); edge(i, c, MAJOR.has(c) ? "major" : "branch"); row += h; }
+    if (s.more > 0) {
+      const id = "more" + i, y = row * DY;
+      els.push({ data: { id, kind: "more", of: i, label: `+${s.more}개 더`, size: 12, side: dir > 0 ? "R" : "L" },
+                 position: { x: dir * (depth + 1) * DX, y }, classes: "more" });
+      els.push({ data: { id: `tm${i}`, source: "t" + i, target: id, w: 1 }, classes: "branch" });
+      ys.push(y); row++;
+    }
+    const y = ys.length ? (ys[0] + ys[ys.length - 1]) / 2 : row0 * DY;
+    pos[i] = y;
+    node(i, dir * depth * DX, y, dir > 0 ? "R" : "L");
+    return Math.max(1, row - row0);
+  };
+  let row = 0;
+  META.spine.forEach((sp, k) => {
+    const y0 = row * DY;
+    node(sp, 0, y0, "S"); pos[sp] = y0;
+    if (k) edge(META.spine[k - 1], sp, "spine");
+    const s = shown(sp);
+    const kids = (s.kids || []).slice();
+    // biggest branches first, alternating sides, each side stacking from the row below the spine node
+    let rowR = row + 1, rowL = row + 1;
+    kids.forEach((c, n) => {
+      const right = rowR <= rowL;
+      const h = branch(c, 1, right ? rowR : rowL, right ? 1 : -1);
+      edge(sp, c, MAJOR.has(c) ? "major" : "branch");
+      if (right) rowR += h; else rowL += h;
+    });
+    if (s.more > 0) {
+      const id = "more" + sp;
+      els.push({ data: { id, kind: "more", of: sp, label: `+${s.more}개 더`, size: 12, side: "R" }, position: { x: DX, y: rowR * DY }, classes: "more" });
+      els.push({ data: { id: `tm${sp}`, source: "t" + sp, target: id, w: 1 }, classes: "branch" });
+      rowR++;
+    }
+    row = Math.max(rowR, rowL) + 1;
+  });
+  $("#controls").innerHTML = `
+    <span>가운데 굵은 줄기: 증명의 척추(최종 정리 → grh → 한쪽 상계 → 주 부등식). 중간 굵기: 정리 A·B·C와 핵심 입력.</span>
+    <span>더블클릭: 가지 펼치기/접기 · ▸N: 접힌 가지에 매달린 선언 수</span>
+    <button class="btn" id="tclose">곁가지 모두 접기</button>
+    <span>노드 ${count}</span>`;
+  $("#tclose").onclick = () => { state.treeOpen = new Set(META.spine.concat(META.major)); state.treeLimit.clear(); treeView(true); };
+  draw(els, { name: "preset", fit: true, padding: 30 });
+  if (focusIdx != null) setTimeout(() => { const n = cy && cy.$id("t" + focusIdx); if (n && n.length) { n.select(); cy.animate({ center: { eles: n } }, { duration: 200 }); } }, 60);
+  if (!keepPanel) showDecl(root);
+}
+
+// ---------------------------------------------------------------- statements and sources, on demand
+const CHUNKS = {}, WAIT = {};
+window.DEPGRAPH_CHUNK = (name, body) => { CHUNKS[name] = body; (WAIT[name] || []).forEach(f => f(body)); WAIT[name] = null; };
+function loadChunk(name) {
+  return new Promise((ok, fail) => {
+    if (CHUNKS[name]) return ok(CHUNKS[name]);
+    if (WAIT[name]) return WAIT[name].push(ok);
+    WAIT[name] = [ok];
+    const s = document.createElement("script");
+    s.src = "src/" + name + ".js";
+    s.onerror = () => { WAIT[name] = null; s.remove(); fail(new Error(name)); };
+    document.head.appendChild(s);
+  });
+}
+const LEAN_KW = new Set(("theorem lemma def abbrev instance structure class inductive where extends fun λ by have show from " +
+  "let in if then else match with do calc namespace section end open variable universe private protected noncomputable " +
+  "public module import at only using obtain suffices this Type Prop Sort deriving mutual set_option attribute local " +
+  "scoped include omit seal unseal irreducible_def alias forall exists ∀ ∃").split(" "));
+const LEAN_TAC = new Set(("exact apply refine intro intros rintro rw rwa simp simpa simp_all norm_num ring ring_nf field linarith " +
+  "nlinarith positivity gcongr grw omega decide constructor cases rcases induction ext congr convert use exists filter_upwards " +
+  "aesop tauto trivial rfl assumption contradiction exfalso by_contra push_neg specialize subst unfold dsimp change calc " +
+  "fun_prop measurability continuity bound linear_combination field_simp exacts left right split_ifs nth_rw conv " +
+  "refine' haveI letI infer_instance mod_cast push_cast norm_cast symm trans").split(" "));
+const TOK = /(\/--[\s\S]*?-\/|\/-[\s\S]*?-\/)|(--[^\n]*)|("(?:[^"\\]|\\.)*")|(\b\d+(?:\.\d+)?\b)|([A-Za-z_\u00C0-\u024F\u0370-\u03FF\u1D00-\u1FFF\u2100-\u214F][\w'!?\u00C0-\u024F\u0370-\u03FF\u2070-\u209F\u1D00-\u1FFF\u2100-\u214F.]*|∀|∃)/g;
+function highlightLean(src) {
+  let out = "", last = 0, m;
+  TOK.lastIndex = 0;
+  while ((m = TOK.exec(src))) {
+    out += esc(src.slice(last, m.index));
+    const t = m[0];
+    let cls = "";
+    if (m[1]) cls = t.startsWith("/--") ? "tk-doc" : "tk-cm";
+    else if (m[2]) cls = "tk-cm";
+    else if (m[3]) cls = "tk-str";
+    else if (m[4]) cls = "tk-num";
+    else if (t === "sorry") cls = "tk-sorry";
+    else if (LEAN_KW.has(t)) cls = "tk-kw";
+    else if (LEAN_TAC.has(t)) cls = "tk-tac";
+    out += cls ? `<span class="${cls}">${esc(t)}</span>` : esc(t);
+    last = m.index + t.length;
+  }
+  out += esc(src.slice(last));
+  // one span per line, so that CSS can number the lines (spans that cross lines are split)
+  const open = [];
+  return out.split("\n").map(line => {
+    const prefix = open.map(c => `<span class="${c}">`).join("");
+    const re = /<span class="([^"]+)">|<\/span>/g; let x;
+    while ((x = re.exec(line))) { if (x[1]) open.push(x[1]); else open.pop(); }
+    return `<span class="l">${prefix}${line}${"</span>".repeat(open.length)}</span>`;
+  }).join("");
 }
 
 // ---------------------------------------------------------------- declaration view
@@ -306,7 +477,8 @@ function panelIntro(legend) {
   const r = META.roots.map(i => `<li><span class="link" data-d="${i}">${esc(D[i].n)}</span></li>`).join("");
   $("#panel").innerHTML = `<h3>사용법</h3>
     <p>노드를 클릭하면 진술과 설명이 여기에 나옵니다. 휠로 확대, 끌어서 이동.</p>
-    <p><b>폴더</b>: 27개 폴더 사이의 import. <b>모듈</b>: 파일 단위 import 그래프.
+    <p><b>척추</b>: 최종 정리에서 시작하는 증명의 주 경로를 굵은 줄기로, 나머지를 곁가지로 그린 나무. 더블클릭으로 가지를 펼친다.
+    <b>폴더</b>: 27개 폴더 사이의 import. <b>모듈</b>: 파일 단위 import 그래프.
     <b>선언</b>: 최종 정리에서 시작해 정해진 깊이까지 따라간 선언 그래프.</p>
     <h3>최종 정리</h3><ul class="refs">${r}</ul>
     <h3>주의</h3><p class="muted">선언 간 간선은 소스 텍스트에서 이름을 찾아 만든 근사입니다. 타입클래스 인스턴스,
@@ -329,16 +501,32 @@ function showDecl(i) {
     <div class="muted"><span class="link" data-m="${d.m}">${esc(m.n)}</span> ·
       <a href="${srcUrl(d.m, d.ln)}" target="_blank" rel="noopener">소스 ${d.ln}행 ↗</a></div>
     <div class="actions">
-      <button class="btn" id="asroot">여기를 루트로</button>
+      <button class="btn" id="asroot">선언 그래프에서 루트로</button>
       ${state.view === "decl" ? '<button class="btn" id="exp">한 단계 펼치기</button>' : ""}
+      ${state.view === "tree" && TCH[i].length ? `<button class="btn" id="tbranch">${state.treeOpen.has(i) ? "가지 접기" : "가지 펼치기"}</button>` : ""}
+      <button class="btn" id="wide">${$("main").classList.contains("wide") ? "패널 좁게" : "패널 넓게"}</button>
     </div>
-    ${d.d ? `<h3>설명 (docstring)</h3><div class="doc">${md(d.d)}</div>` : ""}
-    <h3>진술</h3><pre>${esc(d.s)}</pre>
+    <div id="body-${i}" class="muted">진술과 소스를 불러오는 중…</div>
     <h3>이것이 쓰는 선언 (${d.ds.length + d.dp.length})</h3>${refList(d.ds.concat(d.dp))}
     <h3>이것을 쓰는 선언 (${users.length})</h3>${refList(users)}`;
   $("#asroot").onclick = () => setRoot(i);
   if ($("#exp")) $("#exp").onclick = () => expand(i);
+  if ($("#tbranch")) $("#tbranch").onclick = () => { toggleBranch(i); showDecl(i); };
+  $("#wide").onclick = () => { $("main").classList.toggle("wide"); showDecl(i); if (cy) setTimeout(() => cy.resize(), 50); };
   bindLinks();
+  loadChunk(folderOf(m.n)).then(c => {
+    const box = document.getElementById("body-" + i);
+    if (!box) return;
+    const [sig, doc, src, line] = c[i];
+    box.className = "";
+    box.innerHTML = `${doc ? `<h3>설명 (docstring)</h3><div class="doc">${md(doc)}</div>` : ""}
+      <h3>진술</h3><pre>${esc(sig)}</pre>
+      <h3>Lean 소스 (${src.split("\n").length}줄, ${line}행부터)</h3>
+      <pre class="lean" style="--ln0:${line - 1}">${highlightLean(src)}</pre>`;
+  }).catch(() => {
+    const box = document.getElementById("body-" + i);
+    if (box) box.innerHTML = `소스 파일(src/${esc(folderOf(m.n))}.js)을 불러오지 못했습니다. <a href="${srcUrl(d.m, d.ln)}" target="_blank" rel="noopener">GitHub에서 보기 ↗</a>`;
+  });
 }
 function showModule(i) {
   const m = M[i], ds = declsOfModule[i];
@@ -422,11 +610,11 @@ function pick(el) {
 function markTabs() { document.querySelectorAll("nav.tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === state.view)); }
 function switchView(v) {
   state.view = v; markTabs();
-  if (v === "folder") folderView(); else if (v === "module") moduleView(); else declView();
+  if (v === "tree") treeView(); else if (v === "folder") folderView(); else if (v === "module") moduleView(); else declView();
   setHash();
 }
 function setHash() {
-  const h = state.view === "decl" ? `decl=${encodeURIComponent(D[state.root].n)}&depth=${state.depth}` : `view=${state.view}`;
+  const h = state.view === "tree" ? "view=tree" : state.view === "decl" ? `decl=${encodeURIComponent(D[state.root].n)}&depth=${state.depth}` : `view=${state.view}`;
   history.replaceState(null, "", "#" + h);
 }
 document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => switchView(b.dataset.view));
@@ -434,7 +622,7 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => swit
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get("decl") && byName.has(h.get("decl"))) state.root = byName.get(h.get("decl"));
   if (h.get("depth")) state.depth = Math.max(1, Math.min(40, +h.get("depth") || 6));
-  switchView(h.get("view") || "decl");
+  switchView(h.get("view") || (h.get("decl") ? "decl" : "tree"));
 })();
 </script>
 </body>

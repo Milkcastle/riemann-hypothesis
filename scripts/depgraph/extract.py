@@ -21,6 +21,7 @@ Usage: python3 scripts/depgraph/extract.py [--src src] [--out docs/depgraph/data
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import re
 import subprocess
@@ -34,6 +35,7 @@ MODIFIERS = {"private", "protected", "noncomputable", "public", "partial", "unsa
              "meta", "scoped", "local"}
 SIG_MAX = 1200     # characters of a statement kept for display
 DOC_MAX = 1500     # characters of a docstring kept for display
+SRC_MAX = 60000    # characters of the source of one declaration kept for display
 
 # Lean identifiers: letters (Greek except λ Π Σ), letter-like symbols, digits, sub/superscripts,
 # `_ ' ! ?`, joined by `.`.
@@ -89,7 +91,7 @@ def strip_comments(text: str):
                     j += 1
             body = text[i + 3:j - 2] if kind != "plain" else ""
             if kind == "doc":
-                docs.append((j, body.strip()))
+                docs.append((j, body.strip(), i))
             elif kind == "mod":
                 mod_docs.append(body.strip())
             for k in range(i, j):
@@ -155,6 +157,7 @@ HEADER_RE = re.compile(
 def scan_file(path: Path, module: str):
     text = path.read_text(encoding="utf-8")
     clean, docs, mod_docs = strip_comments(text)
+    newlines = [m.start() for m in re.finditer(r"\n", text)]
 
     imports = []
     for m in re.finditer(r"^(?:public\s+|meta\s+|private\s+)*import\s+(\S+)", clean, re.M):
@@ -182,9 +185,12 @@ def scan_file(path: Path, module: str):
 
     for off, line_no, chunk in split_commands(clean):
         # the docstring immediately before this command
-        doc = ""
+        doc, doc_start = "", off
         while doc_ptr < len(docs) and docs[doc_ptr][0] <= off:
-            doc = docs[doc_ptr][1] if _only_space(text, docs[doc_ptr][0], off) else ""
+            if _only_space(text, docs[doc_ptr][0], off):
+                doc, doc_start = docs[doc_ptr][1], docs[doc_ptr][2]
+            else:
+                doc, doc_start = "", off
             doc_ptr += 1
         head = chunk.lstrip()
         local_opens = []
@@ -255,9 +261,19 @@ def scan_file(path: Path, module: str):
             "sig_ids": _ids(sig),
             "body_ids": _ids(body),
             "aliases": aliases,
+            "src": text[doc_start:_src_end(docs, off, off + len(chunk))].rstrip()[:SRC_MAX],
+            "src_line": bisect.bisect_left(newlines, doc_start) + 1,
         })
     return {"module": module, "imports": imports, "title": title,
             "lines": text.count("\n") + 1}, decls
+
+
+def _src_end(docs, start, end):
+    """The end of a declaration's text: before the docstring of the next command, if any."""
+    for _, _, doc_start in docs:
+        if start < doc_start < end:
+            return doc_start
+    return end
 
 
 def _only_space(text, a, b):
@@ -489,6 +505,74 @@ def transitive_reduction(adj):
     return out
 
 
+def folder_of(module):
+    parts = module.split(".")
+    return ".".join(parts[:2]) if len(parts) > 2 else parts[0]
+
+
+def proof_tree(decls, spine_arg, major_arg):
+    """A spanning tree of the declarations reachable from the spine.
+
+    The spine is a chain fixed by hand (the main line of the proof), the major branches hang from
+    given parents, and every other declaration hangs from the declaration that first reaches it
+    in a breadth-first search started from the spine and the major branches, in that order.
+    Returns the parent of each node in the tree (-1 for the root), subtree sizes, the spine and
+    the major branches as indices.
+    """
+    by_name = {d["name"]: i for i, d in enumerate(decls)}
+    spine = [by_name[n] for n in spine_arg.split(",") if n in by_name]
+    major = []
+    parent = {}
+    for k, i in enumerate(spine):
+        parent[i] = spine[k - 1] if k else -1
+    for pair in major_arg.split(","):
+        child, _, par = pair.partition(":")
+        if child in by_name and par in by_name and by_name[par] in parent:
+            parent.setdefault(by_name[child], by_name[par])
+            major.append(by_name[child])
+        elif child in by_name and par in by_name:
+            # parent is itself a major branch listed later; resolve in a second pass
+            major.append(by_name[child])
+            parent.setdefault(by_name[child], by_name[par])
+    q = deque(spine + major)
+    while q:
+        i = q.popleft()
+        for j in decls[i]["ds"] + decls[i]["dp"]:
+            if j not in parent:
+                parent[j] = i
+                q.append(j)
+    children = defaultdict(list)
+    for c, p in parent.items():
+        if p >= 0:
+            children[p].append(c)
+    size = {}
+    order, stack = [], [spine[0]] if spine else []
+    while stack:
+        v = stack.pop()
+        order.append(v)
+        stack.extend(children[v])
+    for v in reversed(order):
+        size[v] = 1 + sum(size[c] for c in children[v])
+    parent = {k: v for k, v in parent.items() if k in size}
+    return parent, size, spine, major
+
+
+def write_chunks(folder, decls, modules):
+    """Statements, docstrings and sources, one script per source folder, loaded on demand."""
+    folder.mkdir(parents=True, exist_ok=True)
+    groups = defaultdict(dict)
+    mod_folder = {m["module"]: folder_of(m["module"]) for m in modules}
+    for i, d in enumerate(decls):
+        groups[mod_folder[d["module"]]][i] = [d["sig"], d["doc"], d["src"], d["src_line"]]
+    total = 0
+    for name, body in groups.items():
+        data = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+        (folder / f"{name}.js").write_text(
+            f"window.DEPGRAPH_CHUNK({json.dumps(name)}, {data});\n", encoding="utf-8")
+        total += len(data)
+    print(f"wrote {len(groups)} source chunks in {folder} ({total / 1e6:.1f} MB)", file=sys.stderr)
+
+
 def git_head(path):
     try:
         return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
@@ -518,6 +602,22 @@ def main():
     ap.add_argument("--json", default=None, help="also write plain JSON here")
     ap.add_argument("--repo", default="https://github.com/leanprover-community/riemann-hypothesis",
                     help="repository used for the source links of the viewer")
+    ap.add_argument("--spine", default="riemannHypothesis,New.grh,"
+                    "New.eventually_primeRemainder_le_mul_rpow,"
+                    "New.eventually_primeRemainder_natCast_le,New.Data.primeRemainder_le,"
+                    "New.star_inequality",
+                    help="the main line of the proof, from the final theorem down")
+    ap.add_argument("--major", default="New.Data.span_short_integralRamified_eq_top:New.star_inequality,"
+                    "New.Data.indexLe_normalizedPoincare:New.star_inequality,"
+                    "New.Data.enough_forms:New.star_inequality,"
+                    "New.Data.integral_forms_long:New.star_inequality,"
+                    "New.zeta_zeros_on_line:riemannHypothesis,"
+                    "New.LFunction_ne_zero_of_primeRemainder_le:New.grh,"
+                    "New.eventually_abs_primeRemainder_exp_le:New.eventually_primeRemainder_natCast_le,"
+                    "New.TwistedLattice.covolume_add_index_nonneg:New.Data.integral_forms_long,"
+                    "New.Data.seesaw_identity:New.Data.span_short_integralRamified_eq_top,"
+                    "New.Data.isSpread_goodPoincare:New.Data.enough_forms",
+                    help="main branches as child:parent pairs (Theorems A, B, C and their key inputs)")
     ap.add_argument("--roots", default="riemannHypothesis,LFunction_ne_zero_of_half_lt_re,"
                     "LFunction_eq_zero_re,riemannZeta_eq_zero_re,"
                     "LFunction_eq_zero_re_of_isPrimitive")
@@ -558,6 +658,8 @@ def main():
                 depth[j] = depth[i] + 1
                 q.append(j)
 
+    tree_parent, tree_size, spine, major = proof_tree(decls, args.spine, args.major)
+
     used_by = defaultdict(int)
     for d in decls:
         for j in d["ds"] + d["dp"]:
@@ -580,19 +682,21 @@ def main():
         "k": d["kind"],
         "m": mod_index[d["module"]],
         "ln": d["line"],
-        "s": d["sig"],
-        "d": d["doc"],
         "ds": d["ds"],
         "dp": d["dp"],
         "u": used_by[i],
         "r": 1 if i in reach else 0,
         "dep": depth.get(i, -1),
+        **({"tp": tree_parent[i], "ts": tree_size[i]} if i in tree_parent else {}),
         **({"p": 1} if d["private"] else {}),
     } for i, d in enumerate(decls)]
 
     edges = sum(len(d["ds"]) + len(d["dp"]) for d in decls)
     meta = {
         "roots": roots,
+        "spine": spine,
+        "major": major,
+        "chunks": sorted({folder_of(m["module"]) for m in modules}),
         "repo": args.repo,
         "commit": git_head(src),
         "stats": {
@@ -612,6 +716,7 @@ def main():
     out.write_text("window.DEPGRAPH = " + data + ";\n", encoding="utf-8")
     if args.json:
         Path(args.json).write_text(data, encoding="utf-8")
+    write_chunks(out.parent / "src", decls, modules)
     print(json.dumps(meta["stats"], indent=2), file=sys.stderr)
     print(f"wrote {out} ({len(data) / 1e6:.1f} MB)", file=sys.stderr)
 
